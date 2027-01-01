@@ -29,6 +29,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--require-llms", action="store_true", help="Fail with exit code 1 if /llms.txt is missing or invalid")
     p.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON report to stdout")
     p.add_argument("--markdown", action="store_true", help="Emit Markdown table to stdout")
+    p.add_argument("--json-out", default="", help="Write structured JSON audit report to file path")
+    p.add_argument("--summary-out", default="", help="Write Markdown step summary to file path")
     p.add_argument("--sarif-out", default="", help="Write SARIF 2.1.0 report to file path")
     return p
 
@@ -59,7 +61,25 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     if args.sarif_out:
-        Path(args.sarif_out).write_text(json.dumps(to_sarif(report), indent=2) + "\n", encoding="utf-8")
+        sarif_path = Path(args.sarif_out)
+        sarif_path.parent.mkdir(parents=True, exist_ok=True)
+        sarif_doc = to_sarif(
+            report,
+            robots_path=args.robots,
+            llms_path=args.llms,
+            html_path=args.html,
+        )
+        sarif_path.write_text(json.dumps(sarif_doc, indent=2) + "\n", encoding="utf-8")
+
+    if args.json_out:
+        json_path = Path(args.json_out)
+        json_path.parent.mkdir(parents=True, exist_ok=True)
+        json_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+
+    if args.summary_out:
+        summary_path = Path(args.summary_out)
+        summary_path.parent.mkdir(parents=True, exist_ok=True)
+        summary_path.write_text(to_markdown(report), encoding="utf-8")
 
     if args.as_json:
         print(json.dumps(report, indent=2))

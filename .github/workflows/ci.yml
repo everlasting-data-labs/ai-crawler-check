@@ -35,3 +35,56 @@ jobs:
         run: |
           python -m pip install --force-reinstall dist/*.whl
           ai-crawler-check --version
+
+  action-smoke:
+    name: Composite GitHub Action Smoke Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create offline static build fixtures
+        run: |
+          mkdir -p ci-fixtures
+          printf 'User-agent: *\nAllow: /\n' > ci-fixtures/robots.txt
+          cat <<'EOF' > ci-fixtures/llms.txt
+          # CI Demo Site
+
+          > Clean documentation index for AI search engines.
+
+          ## Docs
+          - [Overview](https://example.com/docs/overview): Architecture overview.
+          EOF
+          cat <<'EOF' > ci-fixtures/index.html
+          <!doctype html>
+          <html><head><title>CI Demo Site</title></head><body>
+          <h1>CI Demo Site</h1>
+          <p>Static HTML content with clean semantic headings and descriptive copy so GPTBot, ClaudeBot, and PerplexityBot can ground answers reliably without executing client-side JavaScript bundles or stripping heavy boilerplate.</p>
+          <p>Built and verified offline inside GitHub Actions using zero runtime dependencies and deterministic SARIF 2.1.0 output.</p>
+          </body></html>
+          EOF
+      - name: Run composite GitHub Action offline
+        id: audit
+        uses: ./
+        with:
+          robots: "ci-fixtures/robots.txt"
+          llms: "ci-fixtures/llms.txt"
+          html: "ci-fixtures/index.html"
+          require-llms: "true"
+          min-score: "80"
+          sarif-file: "ai-readiness.sarif"
+          json-file: "ai-readiness.json"
+      - name: Assert action outputs & SARIF 2.1.0 artifact
+        env:
+          OUT_STATUS: ${{ steps.audit.outputs.status }}
+          OUT_SCORE: ${{ steps.audit.outputs.readiness-score }}
+          OUT_LLMS: ${{ steps.audit.outputs.llms-valid }}
+          OUT_ALLOWED: ${{ steps.audit.outputs.allowed-bots }}
+          OUT_SARIF: ${{ steps.audit.outputs.sarif-file }}
+        run: |
+          test "$OUT_STATUS" = "PASS"
+          test "$OUT_SCORE" = "90"
+          test "$OUT_LLMS" = "true"
+          test "$OUT_ALLOWED" = "10"
+          test "$OUT_SARIF" = "ai-readiness.sarif"
+          test -f ai-readiness.sarif
+          test -f ai-readiness.json
+          python3 -c 'import json; d=json.load(open("ai-readiness.sarif")); assert d["version"]=="2.1.0"'

@@ -1,0 +1,212 @@
+name: "AI Crawler & llms.txt Readiness Check"
+author: "Everlasting Data Labs"
+description: "Audit robots.txt AI bots (GPTBot, ClaudeBot, PerplexityBot), validate /llms.txt & token bloat with SARIF 2.1.0."
+
+branding:
+  icon: "search"
+  color: "green"
+
+inputs:
+  url:
+    description: "Target website URL to audit live (omit when auditing local build artifacts via robots/llms/html)."
+    required: false
+    default: ""
+  robots:
+    description: "Path to local robots.txt file for offline CI auditing."
+    required: false
+    default: ""
+  llms:
+    description: "Path to local llms.txt file for offline CI auditing."
+    required: false
+    default: ""
+  llms-full:
+    description: "Path to local llms-full.txt file for offline CI auditing."
+    required: false
+    default: ""
+  html:
+    description: "Path to local HTML file for offline HTML-to-Markdown token bloat auditing."
+    required: false
+    default: ""
+  timeout:
+    description: "HTTP request timeout in seconds for live URL audits."
+    required: false
+    default: "8.0"
+  allow-private:
+    description: "Allow localhost and RFC1918 targets for local preview servers (true/false)."
+    required: false
+    default: "false"
+  min-score:
+    description: "Fail with exit code 1 if readiness score is below this threshold (0-100)."
+    required: false
+    default: "0"
+  require-llms:
+    description: "Fail with exit code 1 if /llms.txt is missing or invalid (true/false)."
+    required: false
+    default: "false"
+  sarif-file:
+    description: "Optional output path for SARIF 2.1.0 report for GitHub Code Scanning (e.g. ai-readiness.sarif)."
+    required: false
+    default: ""
+  json-file:
+    description: "Optional output path for structured JSON audit report."
+    required: false
+    default: ""
+  upload-sarif:
+    description: "Upload SARIF 2.1.0 findings directly to GitHub Code Scanning (requires security-events: write)."
+    required: false
+    default: "false"
+  sarif-category:
+    description: "SARIF category identifier when uploading to GitHub Code Scanning."
+    required: false
+    default: "ai-crawler-check"
+
+outputs:
+  readiness-score:
+    description: "AI crawler readiness score (0-100)."
+    value: ${{ steps.audit.outputs.readiness-score }}
+  status:
+    description: "Overall gate status: PASS or FAIL."
+    value: ${{ steps.audit.outputs.status }}
+  llms-valid:
+    description: "Whether /llms.txt passed llmstxt.org validation (true/false)."
+    value: ${{ steps.audit.outputs.llms-valid }}
+  allowed-bots:
+    description: "Number of allowed AI crawlers out of 10 major AI bots."
+    value: ${{ steps.audit.outputs.allowed-bots }}
+  blocked-bots:
+    description: "Comma-separated list of blocked AI crawlers (empty if none blocked)."
+    value: ${{ steps.audit.outputs.blocked-bots }}
+  sarif-file:
+    description: "Path to generated SARIF 2.1.0 report when configured."
+    value: ${{ steps.audit.outputs.sarif-file }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Run AI Crawler & llms.txt readiness audit
+      id: audit
+      shell: bash
+      env:
+        ACTION_SRC: ${{ github.action_path }}/src
+        INPUT_URL: ${{ inputs.url }}
+        INPUT_ROBOTS: ${{ inputs.robots }}
+        INPUT_LLMS: ${{ inputs.llms }}
+        INPUT_LLMS_FULL: ${{ inputs.llms-full }}
+        INPUT_HTML: ${{ inputs.html }}
+        INPUT_TIMEOUT: ${{ inputs.timeout }}
+        INPUT_ALLOW_PRIVATE: ${{ inputs.allow-private }}
+        INPUT_MIN_SCORE: ${{ inputs.min-score }}
+        INPUT_REQUIRE_LLMS: ${{ inputs.require-llms }}
+        INPUT_SARIF_FILE: ${{ inputs.sarif-file }}
+        INPUT_JSON_FILE: ${{ inputs.json-file }}
+        INPUT_UPLOAD_SARIF: ${{ inputs.upload-sarif }}
+      run: |
+        python3 - <<'PY'
+        import json
+        import os
+        from pathlib import Path
+        import sys
+        import tempfile
+
+        sys.path.insert(0, os.environ["ACTION_SRC"])
+        from ai_crawler_check.cli import main as cli_main
+
+        def _is_true(val: str) -> bool:
+            return val.strip().lower() in {"1", "true", "yes"}
+
+        url = os.environ.get("INPUT_URL", "").strip()
+        robots = os.environ.get("INPUT_ROBOTS", "").strip()
+        llms = os.environ.get("INPUT_LLMS", "").strip()
+        llms_full = os.environ.get("INPUT_LLMS_FULL", "").strip()
+        html_path = os.environ.get("INPUT_HTML", "").strip()
+
+        if not url and not (robots or llms or llms_full or html_path):
+            print("Error: specify 'url' or at least one offline file input ('robots', 'llms', 'llms-full', 'html').", file=sys.stderr)
+            sys.exit(2)
+
+        timeout = os.environ.get("INPUT_TIMEOUT", "8.0").strip() or "8.0"
+        allow_private = _is_true(os.environ.get("INPUT_ALLOW_PRIVATE", "false"))
+        min_score = os.environ.get("INPUT_MIN_SCORE", "0").strip() or "0"
+        require_llms = _is_true(os.environ.get("INPUT_REQUIRE_LLMS", "false"))
+        upload_sarif = _is_true(os.environ.get("INPUT_UPLOAD_SARIF", "false"))
+        sarif_file = os.environ.get("INPUT_SARIF_FILE", "").strip()
+        if upload_sarif and not sarif_file:
+            sarif_file = "ai-crawler-check.sarif"
+        json_file = os.environ.get("INPUT_JSON_FILE", "").strip()
+
+        with tempfile.TemporaryDirectory() as td:
+            internal_json = json_file or str(Path(td) / "report.json")
+            summary_md = str(Path(td) / "summary.md")
+
+            argv = ["--timeout", timeout, "--min-score", min_score, "--json-out", internal_json, "--summary-out", summary_md]
+            if url:
+                argv.insert(0, url)
+            if robots:
+                argv.extend(["--robots", robots])
+            if llms:
+                argv.extend(["--llms", llms])
+            if llms_full:
+                argv.extend(["--llms-full", llms_full])
+            if html_path:
+                argv.extend(["--html", html_path])
+            if allow_private:
+                argv.append("--allow-private")
+            if require_llms:
+                argv.append("--require-llms")
+            if sarif_file:
+                argv.extend(["--sarif-out", sarif_file])
+
+            exit_code = cli_main(argv)
+
+            summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "")
+            if summary_path:
+                if Path(summary_md).is_file():
+                    with open(summary_path, "a", encoding="utf-8") as fh:
+                        fh.write(Path(summary_md).read_text(encoding="utf-8"))
+                else:
+                    with open(summary_path, "a", encoding="utf-8") as fh:
+                        fh.write(
+                            "## AI Crawler Readiness Audit\n\n"
+                            "Audit failed before completing (check stderr logs for SSRF/file/network details).\n\n"
+                            "> Audit live in browser at **[AI Crawler Readiness Auditor](https://tools.cuhuuhoang.com/ai-crawler-readiness)** · "
+                            "Compare tools in **[2027 AI Scraping & Crawler APIs Comparison](https://tools.cuhuuhoang.com/compare/scraping-apis-2027)**.\n"
+                        )
+
+            gh_out = os.environ.get("GITHUB_OUTPUT", "")
+            if gh_out:
+                data = {}
+                if Path(internal_json).is_file():
+                    data = json.loads(Path(internal_json).read_text(encoding="utf-8"))
+                score = int(data.get("readinessScore", 0))
+                llms_valid = "true" if (data.get("llmsTxt") or {}).get("valid") else "false"
+                bots = (data.get("robots") or {}).get("aiBots") or []
+                allowed = sum(1 for b in bots if b.get("status") == "allowed")
+                blocked = ",".join(b["bot"] for b in bots if b.get("status") == "blocked")
+                status = "PASS" if exit_code == 0 else "FAIL"
+                emitted_sarif = sarif_file if (sarif_file and Path(sarif_file).is_file()) else ""
+                with open(gh_out, "a", encoding="utf-8") as fh:
+                    fh.write(f"readiness-score={score}\n")
+                    fh.write(f"status={status}\n")
+                    fh.write(f"llms-valid={llms_valid}\n")
+                    fh.write(f"allowed-bots={allowed}\n")
+                    fh.write(f"blocked-bots={blocked}\n")
+                    fh.write(f"sarif-file={emitted_sarif}\n")
+                    if upload_sarif:
+                        fh.write(f"deferred-exit-code={exit_code}\n")
+
+            sys.exit(0 if upload_sarif else exit_code)
+        PY
+
+    - name: Upload SARIF 2.1.0 to GitHub Code Scanning
+      if: inputs.upload-sarif == 'true' && steps.audit.outputs.sarif-file != ''
+      uses: github/codeql-action/upload-sarif@v3
+      with:
+        sarif_file: ${{ steps.audit.outputs.sarif-file }}
+        category: ${{ inputs.sarif-category }}
+
+    - name: Enforce AI crawler readiness gate after SARIF upload
+      if: inputs.upload-sarif == 'true' && steps.audit.outputs.deferred-exit-code != '0'
+      shell: bash
+      env:
+        DEFERRED_EXIT: ${{ steps.audit.outputs.deferred-exit-code }}
+      run: exit "${DEFERRED_EXIT:-1}"

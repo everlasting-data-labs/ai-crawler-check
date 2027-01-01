@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import html as html_mod
 import math
+import os
 import re
 import time
 import urllib.error
@@ -358,13 +360,39 @@ def audit_url(
     }
 
 
-def to_sarif(report: dict[str, Any]) -> dict[str, Any]:
-    """Emit SARIF 2.1.0 findings for GitHub Code Scanning / CI pipelines."""
-    target = report.get("targetUrl") or "local-site"
+def _normalize_artifact_uri(path_str: str, fallback: str) -> str:
+    if not path_str:
+        return fallback
+    raw = str(path_str)
+    if "://" in raw:
+        return fallback
+    if os.path.isabs(raw):
+        try:
+            raw = os.path.relpath(raw, os.getcwd())
+        except ValueError:
+            raw = os.path.basename(raw)
+    cleaned = raw.replace("\\", "/").lstrip("./").lstrip("/")
+    if not cleaned or cleaned.startswith(".."):
+        return os.path.basename(raw) or fallback
+    return cleaned
+
+
+def to_sarif(
+    report: dict[str, Any],
+    *,
+    robots_path: str = "",
+    llms_path: str = "",
+    html_path: str = "",
+) -> dict[str, Any]:
+    """Emit GitHub Code Scanning compatible SARIF 2.1.0 findings."""
+    target = str(report.get("targetUrl") or "local-site")
+    robots_uri = _normalize_artifact_uri(robots_path, "robots.txt")
+    llms_uri = _normalize_artifact_uri(llms_path, "llms.txt")
+    html_uri = _normalize_artifact_uri(html_path, "index.html")
     results: list[dict[str, Any]] = []
     rules: dict[str, dict[str, Any]] = {}
 
-    def _add(rule_id: str, level: str, text: str) -> None:
+    def _add(rule_id: str, level: str, text: str, artifact_uri: str) -> None:
         if rule_id not in rules:
             rules[rule_id] = {
                 "id": rule_id,
@@ -372,25 +400,46 @@ def to_sarif(report: dict[str, Any]) -> dict[str, Any]:
                 "shortDescription": {"text": f"AI crawler readiness check ({rule_id})"},
                 "defaultConfiguration": {"level": level},
             }
+        fp = hashlib.sha256(f"{rule_id}|{target}|{artifact_uri}|{text}".encode("utf-8")).hexdigest()
         results.append(
             {
                 "ruleId": rule_id,
                 "level": level,
                 "message": {"text": text},
-                "locations": [{"physicalLocation": {"artifactLocation": {"uri": target}}}],
+                "locations": [
+                    {
+                        "physicalLocation": {
+                            "artifactLocation": {"uri": artifact_uri},
+                            "region": {"startLine": 1},
+                        },
+                        "logicalLocations": [
+                            {
+                                "name": rule_id,
+                                "fullyQualifiedName": target,
+                                "kind": "resource",
+                            }
+                        ],
+                    }
+                ],
+                "partialFingerprints": {"primaryLocationLineHash": fp},
             }
         )
 
     llms = report.get("llmsTxt") or {}
     if not llms.get("valid"):
         for w in llms.get("warnings") or ["Invalid or missing /llms.txt"]:
-            _add("AI-LLMS-TXT", "warning", w)
+            _add("AI-LLMS-TXT", "warning", w, llms_uri)
     blocked = [b["bot"] for b in (report.get("robots") or {}).get("aiBots", []) if b["status"] == "blocked"]
     if blocked:
-        _add("AI-ROBOTS-BLOCKED", "note", f"robots.txt blocks AI crawlers: {', '.join(blocked)}")
+        _add("AI-ROBOTS-BLOCKED", "note", f"robots.txt blocks AI crawlers: {', '.join(blocked)}", robots_uri)
     page = report.get("page") or {}
     if page.get("jsHeavyWarning"):
-        _add("AI-JS-SPA-RISK", "warning", "Page appears JS-heavy/SPA with minimal static HTML body text for AI crawlers.")
+        _add(
+            "AI-JS-SPA-RISK",
+            "warning",
+            "Page appears JS-heavy/SPA with minimal static HTML body text for AI crawlers.",
+            html_uri,
+        )
 
     return {
         "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
@@ -412,7 +461,7 @@ def to_sarif(report: dict[str, Any]) -> dict[str, Any]:
 
 
 def to_markdown(report: dict[str, Any]) -> str:
-    """Format a Markdown readiness summary suitable for PR comments or GitHub Step Summary."""
+    """Format a Markdown readiness summary suitable for PR comments or GitHub Step Summaries."""
     target = report.get("targetUrl") or "Offline Local Audit"
     llms = report.get("llmsTxt") or {}
     page = report.get("page") or {}
@@ -432,6 +481,18 @@ def to_markdown(report: dict[str, Any]) -> str:
     lines.extend(["", "### AI Crawler Matrix (`robots.txt`)", "", "| Bot | Vendor | Status | Matched Agent |", "| :--- | :--- | :---: | :--- |"])
     for b in (report.get("robots") or {}).get("aiBots", []):
         lines.append(f"| `{b['bot']}` | {b['vendor']} | `{b['status']}` | `{b['matchedAgent']}` |")
-    lines.append("")
-    lines.append("_Audited with [ai-crawler-check](https://github.com/everlasting-data-labs/ai-crawler-check) · Free browser inspector at [tools.cuhuuhoang.com/ai-crawler-readiness](https://tools.cuhuuhoang.com/ai-crawler-readiness)_")
-    return "\n".join(lines) + "\n"
+    if llms.get("warnings"):
+        lines.extend(["", "### `/llms.txt` Warnings", ""])
+        for w in llms["warnings"]:
+            lines.append(f"- {w}")
+    lines.extend(
+        [
+            "",
+            "> **Want instant live edge auditing, `/llms.txt` generation, or 2027 AI scraping benchmarks?**",
+            "> Run zero-install audits at **[AI Crawler Readiness Auditor](https://tools.cuhuuhoang.com/ai-crawler-readiness)** · "
+            "Auto-build spec-compliant manifests with **[/llms.txt Generator](https://tools.cuhuuhoang.com/llms-txt-generator)** · "
+            "Read our live-benchmarked **[2027 AI Scraping & Crawler APIs Comparison](https://tools.cuhuuhoang.com/compare/scraping-apis-2027)**.",
+            "",
+        ]
+    )
+    return "\n".join(lines)

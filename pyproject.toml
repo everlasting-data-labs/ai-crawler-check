@@ -3,9 +3,9 @@ requires = ["setuptools>=77.0.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "ai-crawler-check"
-version = "0.1.0"
-description = "Zero-dependency CLI to audit robots.txt AI-crawler access (GPTBot, ClaudeBot, PerplexityBot), validate /llms.txt (llmstxt.org), and measure HTML-to-Markdown token bloat"
+name = "ai-crawler-audit"
+version = "0.1.1"
+description = "Zero-dependency CLI and GitHub Action to audit robots.txt AI-crawler access (GPTBot, ClaudeBot, PerplexityBot), validate /llms.txt (llmstxt.org), and measure HTML-to-Markdown token bloat"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -50,6 +50,8 @@ Homepage = "https://tools.cuhuuhoang.com/ai-crawler-readiness"
 Repository = "https://github.com/everlasting-data-labs/ai-crawler-check"
 "Bug Tracker" = "https://github.com/everlasting-data-labs/ai-crawler-check/issues"
 "Browser Auditor" = "https://tools.cuhuuhoang.com/ai-crawler-readiness"
+"llms.txt Generator" = "https://tools.cuhuuhoang.com/llms-txt-generator"
+"Comparison Guide" = "https://tools.cuhuuhoang.com/compare/scraping-apis-2027"
 
 [project.scripts]
 ai-crawler-check = "ai_crawler_check.cli:main"

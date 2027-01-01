@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import io
 import json
+import os
+import re
+import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -174,7 +178,116 @@ class TestCliOfflineAndLocalHttp(unittest.TestCase):
     def test_offline_helper_direct(self) -> None:
         rep = audit_offline(robots_text=SAMPLE_ROBOTS, llms_text=SAMPLE_LLMS, html_text=SAMPLE_HTML)
         self.assertGreaterEqual(rep["readinessScore"], 50)
-        self.assertEqual(to_sarif(rep)["version"], "2.1.0")
+        sarif = to_sarif(rep, robots_path="public/robots.txt", llms_path="public/llms.txt", html_path="public/index.html")
+        self.assertEqual(sarif["version"], "2.1.0")
+        results = sarif["runs"][0]["results"]
+        self.assertEqual(len(results), 1)
+        loc = results[0]["locations"][0]
+        self.assertEqual(loc["physicalLocation"]["artifactLocation"]["uri"], "public/robots.txt")
+        self.assertEqual(loc["physicalLocation"]["region"]["startLine"], 1)
+        self.assertIn("primaryLocationLineHash", results[0]["partialFingerprints"])
+
+    def test_action_yml_schema_and_composite_step_summary(self) -> None:
+        repo_root = Path(__file__).resolve().parents[1]
+        action_text = (repo_root / "action.yml").read_text(encoding="utf-8")
+
+        desc_match = re.search(r'^description:\s*"([^"]+)"', action_text, re.M)
+        self.assertIsNotNone(desc_match)
+        self.assertLessEqual(len(desc_match.group(1)), 125)
+        self.assertIn('icon: "search"', action_text)
+        self.assertIn('color: "green"', action_text)
+        self.assertIn('using: "composite"', action_text)
+
+        py_match = re.search(r"python3 - <<'PY'\n(.*?)\n        PY", action_text, re.S)
+        self.assertIsNotNone(py_match)
+        py_body = "\n".join(line[8:] if line.startswith("        ") else line for line in py_match.group(1).splitlines())
+        self.assertNotIn("${{", py_body)
+
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td)
+            robots_file = p / "robots.txt"
+            llms_file = p / "llms.txt"
+            html_file = p / "index.html"
+            robots_file.write_text(SAMPLE_ROBOTS, encoding="utf-8")
+            llms_file.write_text(SAMPLE_LLMS, encoding="utf-8")
+            html_file.write_text(SAMPLE_HTML, encoding="utf-8")
+
+            summary_path = p / "step-summary.md"
+            output_path = p / "github-output.txt"
+            sarif_path = p / "out" / "ai-readiness.sarif"
+            json_path = p / "out" / "ai-readiness.json"
+
+            env = os.environ.copy()
+            env.update(
+                {
+                    "ACTION_SRC": str(repo_root / "src"),
+                    "INPUT_URL": "",
+                    "INPUT_ROBOTS": str(robots_file),
+                    "INPUT_LLMS": str(llms_file),
+                    "INPUT_LLMS_FULL": "",
+                    "INPUT_HTML": str(html_file),
+                    "INPUT_TIMEOUT": "5.0",
+                    "INPUT_ALLOW_PRIVATE": "false",
+                    "INPUT_MIN_SCORE": "50",
+                    "INPUT_REQUIRE_LLMS": "true",
+                    "INPUT_SARIF_FILE": str(sarif_path),
+                    "INPUT_JSON_FILE": str(json_path),
+                    "INPUT_UPLOAD_SARIF": "false",
+                    "GITHUB_STEP_SUMMARY": str(summary_path),
+                    "GITHUB_OUTPUT": str(output_path),
+                }
+            )
+            proc = subprocess.run([sys.executable, "-c", py_body], env=env, capture_output=True, text=True, check=False)
+            self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+            self.assertTrue(sarif_path.is_file())
+            self.assertTrue(json_path.is_file())
+
+            sarif_doc = json.loads(sarif_path.read_text(encoding="utf-8"))
+            self.assertEqual(sarif_doc["version"], "2.1.0")
+            self.assertEqual(len(sarif_doc["runs"][0]["results"]), 1)
+            self.assertNotIn("://", sarif_doc["runs"][0]["results"][0]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"])
+
+            summary_text = summary_path.read_text(encoding="utf-8")
+            self.assertIn("https://tools.cuhuuhoang.com/ai-crawler-readiness", summary_text)
+            self.assertIn("https://tools.cuhuuhoang.com/llms-txt-generator", summary_text)
+            self.assertIn("https://tools.cuhuuhoang.com/compare/scraping-apis-2027", summary_text)
+            self.assertIn("GPTBot", summary_text)
+
+            outputs = dict(
+                line.split("=", 1) for line in output_path.read_text(encoding="utf-8").splitlines() if "=" in line
+            )
+            self.assertEqual(outputs["status"], "PASS")
+            self.assertEqual(outputs["llms-valid"], "true")
+            self.assertEqual(outputs["blocked-bots"], "GPTBot")
+            self.assertEqual(outputs["sarif-file"], str(sarif_path))
+
+            # Also verify upload-sarif=true defers exit on failing --require-llms gate while still emitting SARIF
+            summary_fail = p / "step-summary-fail.md"
+            output_fail = p / "github-output-fail.txt"
+            sarif_fail = p / "out" / "fail.sarif"
+            env_fail = env.copy()
+            env_fail.update(
+                {
+                    "INPUT_LLMS": "",
+                    "INPUT_REQUIRE_LLMS": "true",
+                    "INPUT_SARIF_FILE": str(sarif_fail),
+                    "INPUT_JSON_FILE": "",
+                    "INPUT_UPLOAD_SARIF": "true",
+                    "GITHUB_STEP_SUMMARY": str(summary_fail),
+                    "GITHUB_OUTPUT": str(output_fail),
+                }
+            )
+            proc_fail = subprocess.run([sys.executable, "-c", py_body], env=env_fail, capture_output=True, text=True, check=False)
+            self.assertEqual(proc_fail.returncode, 0, msg=proc_fail.stderr)
+            self.assertTrue(sarif_fail.is_file())
+            fail_outputs = dict(
+                line.split("=", 1) for line in output_fail.read_text(encoding="utf-8").splitlines() if "=" in line
+            )
+            self.assertEqual(fail_outputs["status"], "FAIL")
+            self.assertEqual(fail_outputs["llms-valid"], "false")
+            self.assertEqual(fail_outputs["deferred-exit-code"], "1")
+            self.assertEqual(fail_outputs["sarif-file"], str(sarif_fail))
+            self.assertIn("https://tools.cuhuuhoang.com/compare/scraping-apis-2027", summary_fail.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":
