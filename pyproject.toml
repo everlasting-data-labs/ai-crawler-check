@@ -1,0 +1,61 @@
+[build-system]
+requires = ["setuptools>=77.0.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ai-crawler-check"
+version = "0.1.0"
+description = "Zero-dependency CLI to audit robots.txt AI-crawler access (GPTBot, ClaudeBot, PerplexityBot), validate /llms.txt (llmstxt.org), and measure HTML-to-Markdown token bloat"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+authors = [
+  { name = "Everlasting Data Labs", email = "11703100+cuhuuhoang@users.noreply.github.com" },
+]
+maintainers = [
+  { name = "Everlasting Data Labs", email = "11703100+cuhuuhoang@users.noreply.github.com" },
+]
+keywords = [
+  "llms-txt",
+  "robots-txt",
+  "ai-crawlers",
+  "gptbot",
+  "claudebot",
+  "perplexitybot",
+  "seo",
+  "geo",
+  "aeo",
+  "cli",
+  "sarif",
+]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Internet :: WWW/HTTP",
+  "Topic :: Software Development :: Quality Assurance",
+  "Topic :: Utilities",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://tools.cuhuuhoang.com/ai-crawler-readiness"
+Repository = "https://github.com/everlasting-data-labs/ai-crawler-check"
+"Bug Tracker" = "https://github.com/everlasting-data-labs/ai-crawler-check/issues"
+"Browser Auditor" = "https://tools.cuhuuhoang.com/ai-crawler-readiness"
+
+[project.scripts]
+ai-crawler-check = "ai_crawler_check.cli:main"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
